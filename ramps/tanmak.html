@@ -1,0 +1,979 @@
+
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <title>뭔가 이상한 탄막게임</title>
+
+    <style>
+        body {
+            background-color: #121212;
+            color: white;
+            text-align: center;
+            font-family: Arial, sans-serif;
+        }
+
+        canvas {
+            background-color: #050505;
+            border: 2px solid white;
+        }
+    </style>
+</head>
+
+<body>
+
+    <h1>뭔가 이상한 탄막게임</h1>
+
+    <p>
+        점수: <span id="score">0</span> |
+        생명: <span id="life">3</span> |
+        파워: <span id="power">1</span> |
+        폭탄: <span id="bomb">1</span> |
+        대시: <span id="dash">사용 가능</span>
+    </p>
+
+    <canvas id="gameCanvas" width="800" height="600"></canvas>
+
+    <p>방향키: 이동 | Space: 공격 | Shift: 대시 | X: 폭탄</p>
+
+    <script>
+        const canvas = document.getElementById("gameCanvas");
+        const ctx = canvas.getContext("2d");
+
+        const scoreText = document.getElementById("score");
+        const lifeText = document.getElementById("life");
+        const powerText = document.getElementById("power");
+        const dashText = document.getElementById("dash");
+        const bombText = document.getElementById("bomb");
+
+        let score = 0;
+        let life = 3;
+        let bomb = 1;
+        let gameOver = false;
+        let nextBossScore = 30;
+
+        let lastTime = 0;
+        let deltaTime = 1;
+        let invincibleTime = 0;
+        let bombEffectTime = 0;
+
+        const player = {
+            x: canvas.width / 2 - 20,
+            y: canvas.height - 70,
+            width: 40,
+            height: 40,
+            speed: 4,
+            hitboxRadius: 5
+        };
+
+        const playerImage = new Image();
+        playerImage.src = "sprites/sakuya_player.png";
+
+        const enemyBlueImage = new Image();
+        enemyBlueImage.src = "sprites/enemy_blue.png";
+
+        const enemyPinkImage = new Image();
+        enemyPinkImage.src = "sprites/enemy_pink.png";
+
+        const bossImage = new Image();
+        bossImage.src = "sprites/boss.png";
+
+        const bullets = [];
+        const enemies = [];
+        const enemyBullets = [];
+        const keys = {};
+
+        let isDashing = false;
+        let dashReady = true;
+        let dashTime = 0;
+        let dashX = 0;
+        let dashY = 0;
+
+        let lastShot = 0;
+        let shotDelay = 150;
+
+        const bulletSpread = 1.2;
+
+        let showHitbox = false;
+
+        document.addEventListener("keydown", function(event) {
+            if (
+                event.code.startsWith("Arrow") ||
+                event.code === "Space"
+            ) {
+                event.preventDefault();
+            }
+
+            keys[event.code] = true;
+
+            if (gameOver) return;
+
+            if (
+                (event.code === "ShiftLeft" ||
+                event.code === "ShiftRight") &&
+                dashReady &&
+                !isDashing &&
+                !event.repeat
+            ) {
+                startDash();
+            }
+
+            if (event.code === "KeyX" && !event.repeat) {
+                useBomb();
+            }
+        });
+
+        document.addEventListener("keyup", function(event) {
+            keys[event.code] = false;
+        });
+
+        window.addEventListener("blur", function() {
+            for (const key in keys) {
+                keys[key] = false;
+            }
+        });
+
+        function startDash() {
+            dashX = 0;
+            dashY = 0;
+
+            if (keys["ArrowLeft"]) dashX = -1;
+            if (keys["ArrowRight"]) dashX = 1;
+            if (keys["ArrowUp"]) dashY = -1;
+            if (keys["ArrowDown"]) dashY = 1;
+
+            if (dashX === 0 && dashY === 0) return;
+
+            const length = Math.sqrt(
+                dashX * dashX + dashY * dashY
+            );
+
+            dashX /= length;
+            dashY /= length;
+
+            isDashing = true;
+            dashReady = false;
+            dashTime = Date.now() + 150;
+
+            dashText.textContent = "재사용 대기";
+
+            setTimeout(function() {
+                dashReady = true;
+                dashText.textContent = "사용 가능";
+            }, 1000);
+        }
+
+        function movePlayer() {
+            if (isDashing && Date.now() >= dashTime) {
+                isDashing = false;
+            }
+
+            if (isDashing) {
+                player.x += dashX * player.speed * 3 * deltaTime;
+                player.y += dashY * player.speed * 3 * deltaTime;
+            } else {
+                let dx = 0;
+                let dy = 0;
+
+                if (keys["ArrowLeft"]) dx = -1;
+                if (keys["ArrowRight"]) dx = 1;
+                if (keys["ArrowUp"]) dy = -1;
+                if (keys["ArrowDown"]) dy = 1;
+
+                if (dx !== 0 || dy !== 0) {
+                    const length = Math.sqrt(dx * dx + dy * dy);
+
+                    dx /= length;
+                    dy /= length;
+                }
+
+                player.x += dx * player.speed * deltaTime;
+                player.y += dy * player.speed * deltaTime;
+            }
+
+            if (player.x < 0) player.x = 0;
+            if (player.y < 0) player.y = 0;
+
+            if (player.x + player.width > canvas.width) {
+                player.x = canvas.width - player.width;
+            }
+
+            if (player.y + player.height > canvas.height) {
+                player.y = canvas.height - player.height;
+            }
+        }
+
+        function drawPlayer() {
+            ctx.save();
+
+            if (isDashing) {
+                ctx.globalAlpha = 0.4;
+            } else if (
+                Date.now() < invincibleTime &&
+                Math.floor(Date.now() / 100) % 2 === 0
+            ) {
+                ctx.globalAlpha = 0.3;
+            }
+
+            if (
+                playerImage.complete &&
+                playerImage.naturalWidth > 0
+            ) {
+                ctx.drawImage(
+                    playerImage,
+                    player.x,
+                    player.y,
+                    player.width,
+                    player.height
+                );
+            } else {
+                ctx.fillStyle = "blue";
+
+                ctx.fillRect(
+                    player.x,
+                    player.y,
+                    player.width,
+                    player.height
+                );
+            }
+
+            ctx.restore();
+
+            if (showHitbox) {
+                ctx.beginPath();
+
+                ctx.arc(
+                    player.x + player.width / 2,
+                    player.y + player.height / 2,
+                    player.hitboxRadius,
+                    0,
+                    Math.PI * 2
+                );
+
+                ctx.fillStyle = "red";
+                ctx.fill();
+            }
+        }
+
+        function damagePlayer() {
+            if (
+                gameOver ||
+                isDashing ||
+                Date.now() < invincibleTime
+            ) {
+                return;
+            }
+
+            life--;
+            lifeText.textContent = life;
+
+            invincibleTime = Date.now() + 1000;
+
+            if (life <= 0) {
+                endGame();
+            }
+        }
+
+        function addScore(amount) {
+            score += amount;
+            scoreText.textContent = score;
+
+            if (score >= 50) {
+                powerText.textContent = 4;
+            } else if (score >= 25) {
+                powerText.textContent = 3;
+            } else if (score >= 10) {
+                powerText.textContent = 2;
+            } else {
+                powerText.textContent = 1;
+            }
+        }
+
+        function createBullet(offsetX, speedX) {
+            const centerX =
+                player.x + player.width / 2 - 3;
+
+            bullets.push({
+                x: centerX + offsetX,
+                y: player.y,
+                width: 6,
+                height: 12,
+                speed: 7,
+                speedX: speedX,
+                targetX: centerX,
+                crossed: offsetX === 0
+            });
+        }
+
+        function shootBullet() {
+            if (gameOver) return;
+
+            if (score >= 50) {
+                createBullet(-30, 1);
+                createBullet(-15, 0.5);
+                createBullet(0, 0);
+                createBullet(15, -0.5);
+                createBullet(30, -1);
+            } else if (score >= 25) {
+                createBullet(-25, 1);
+                createBullet(0, 0);
+                createBullet(25, -1);
+            } else if (score >= 10) {
+                createBullet(-15, 0.5);
+                createBullet(15, -0.5);
+            } else {
+                createBullet(0, 0);
+            }
+        }
+
+        function autoShoot() {
+            if (
+                keys["Space"] &&
+                Date.now() - lastShot >= shotDelay
+            ) {
+                shootBullet();
+                lastShot = Date.now();
+            }
+        }
+
+        function moveBullets() {
+            for (let i = bullets.length - 1; i >= 0; i--) {
+                const bullet = bullets[i];
+
+                bullet.y -= bullet.speed * deltaTime;
+                bullet.x += bullet.speedX * deltaTime;
+
+                if (!bullet.crossed) {
+                    if (
+                        (bullet.speedX > 0 &&
+                        bullet.x >= bullet.targetX) ||
+                        (bullet.speedX < 0 &&
+                        bullet.x <= bullet.targetX)
+                    ) {
+                        bullet.x = bullet.targetX;
+                        bullet.speedX *= bulletSpread;
+                        bullet.crossed = true;
+                    }
+                }
+
+                if (
+                    bullet.y + bullet.height < 0 ||
+                    bullet.x + bullet.width < 0 ||
+                    bullet.x > canvas.width
+                ) {
+                    bullets.splice(i, 1);
+                }
+            }
+        }
+
+        function drawBullets() {
+            ctx.fillStyle = "yellow";
+
+            for (const bullet of bullets) {
+                ctx.fillRect(
+                    bullet.x,
+                    bullet.y,
+                    bullet.width,
+                    bullet.height
+                );
+            }
+        }
+
+        function createEnemy() {
+            if (gameOver) return;
+
+            if (enemies.some(e => e.rank === "boss")) {
+                return;
+            }
+
+            const isNamed = Math.random() < 0.1;
+
+            if (isNamed) {
+                enemies.push({
+                    x: Math.random() * (canvas.width - 50),
+                    y: -50,
+                    width: 50,
+                    height: 50,
+                    speed: Math.random() * 0.4 + 0.8,
+                    hp: 4,
+                    maxHp: 4,
+                    rank: "named",
+                    points: 5,
+                    lastShot: Date.now(),
+                    shotDelay: 1500
+                });
+            } else {
+                const hp = Math.floor(Math.random() * 2) + 1;
+
+                enemies.push({
+                    x: Math.random() * (canvas.width - 40),
+                    y: -40,
+                    width: 40,
+                    height: 40,
+                    speed: Math.random() + 1,
+                    hp: hp,
+                    maxHp: hp,
+                    rank: "normal",
+                    points: 1,
+                    lastShot: Date.now(),
+                    shotDelay: 1800 + Math.random() * 700
+                });
+            }
+        }
+
+        function createBoss() {
+            enemies.length = 0;
+            enemyBullets.length = 0;
+            bullets.length = 0;
+
+            enemies.push({
+                x: canvas.width / 2 - 45,
+                y: 90,
+                width: 90,
+                height: 100,
+                hp: 100,
+                maxHp: 100,
+                rank: "boss",
+                points: 20,
+                lastMove: Date.now(),
+                moveDelay: 2000,
+                position: 0,
+                lastShot: Date.now(),
+                shotDelay: 1200,
+                pattern: 0
+            });
+        }
+
+        function checkBossSpawn() {
+            if (gameOver) return;
+
+            if (enemies.some(e => e.rank === "boss")) {
+                return;
+            }
+
+            if (score >= nextBossScore) {
+                createBoss();
+
+                if (nextBossScore === 30) {
+                    nextBossScore = 100;
+                } else {
+                    nextBossScore += 100;
+                }
+            }
+        }
+
+        function moveBoss(enemy) {
+            if (Date.now() - enemy.lastMove >= enemy.moveDelay) {
+                const positions = [0.5, 0.2, 0.5, 0.8];
+
+                enemy.position =
+                    (enemy.position + 1) % positions.length;
+
+                enemy.x =
+                    canvas.width * positions[enemy.position] -
+                    enemy.width / 2;
+
+                enemy.lastMove = Date.now();
+            }
+        }
+
+        function moveEnemies() {
+            for (let i = enemies.length - 1; i >= 0; i--) {
+                const enemy = enemies[i];
+
+                if (enemy.rank === "boss") {
+                    moveBoss(enemy);
+                } else {
+                    enemy.y += enemy.speed * deltaTime;
+                }
+
+                if (enemy.y > canvas.height) {
+                    enemies.splice(i, 1);
+                }
+            }
+        }
+
+        function drawEnemies() {
+            for (const enemy of enemies) {
+                let image;
+                let color;
+
+                if (enemy.rank === "normal") {
+                    image = enemyBlueImage;
+                    color = "deepskyblue";
+                } else if (enemy.rank === "named") {
+                    image = enemyPinkImage;
+                    color = "hotpink";
+                } else {
+                    image = bossImage;
+                    color = "red";
+                }
+
+                if (image.complete && image.naturalWidth > 0) {
+                    ctx.drawImage(
+                        image,
+                        enemy.x,
+                        enemy.y,
+                        enemy.width,
+                        enemy.height
+                    );
+                } else {
+                    ctx.fillStyle = color;
+
+                    ctx.fillRect(
+                        enemy.x,
+                        enemy.y,
+                        enemy.width,
+                        enemy.height
+                    );
+                }
+
+                if (enemy.rank === "named") {
+                    drawNamedHealth(enemy);
+                }
+            }
+        }
+
+        function drawNamedHealth(enemy) {
+            const ratio = enemy.hp / enemy.maxHp;
+
+            ctx.fillStyle = "#333";
+
+            ctx.fillRect(
+                enemy.x,
+                enemy.y - 8,
+                enemy.width,
+                5
+            );
+
+            ctx.fillStyle = "red";
+
+            ctx.fillRect(
+                enemy.x,
+                enemy.y - 8,
+                enemy.width * ratio,
+                5
+            );
+        }
+
+        function drawBossHealth() {
+            const boss = enemies.find(e => e.rank === "boss");
+
+            if (!boss) return;
+
+            const x = 50;
+            const y = 35;
+            const width = 700;
+            const height = 12;
+
+            const ratio = Math.max(0, boss.hp / boss.maxHp);
+
+            ctx.fillStyle = "#333";
+            ctx.fillRect(x, y, width, height);
+
+            ctx.fillStyle = "red";
+            ctx.fillRect(x, y, width * ratio, height);
+
+            ctx.strokeStyle = "white";
+            ctx.strokeRect(x, y, width, height);
+
+            ctx.fillStyle = "white";
+            ctx.font = "16px Arial";
+
+            ctx.textAlign = "left";
+            ctx.fillText("BOSS", x, 25);
+
+            ctx.textAlign = "right";
+
+            ctx.fillText(
+                boss.hp + " / " + boss.maxHp,
+                x + width,
+                25
+            );
+        }
+
+        function createEnemyBullet(x, y, angle, speed, color) {
+            enemyBullets.push({
+                x: x,
+                y: y,
+                radius: 5,
+                speedX: Math.cos(angle) * speed,
+                speedY: Math.sin(angle) * speed,
+                color: color
+            });
+        }
+
+        function enemyShoot() {
+            for (const enemy of enemies) {
+                if (enemy.y < 0) continue;
+
+                if (
+                    Date.now() - enemy.lastShot <
+                    enemy.shotDelay
+                ) {
+                    continue;
+                }
+
+                enemy.lastShot = Date.now();
+
+                const x = enemy.x + enemy.width / 2;
+                const y = enemy.y + enemy.height / 2;
+
+                const dx =
+                    player.x + player.width / 2 - x;
+
+                const dy =
+                    player.y + player.height / 2 - y;
+
+                const angle = Math.atan2(dy, dx);
+
+                if (enemy.rank === "normal") {
+                    createEnemyBullet(
+                        x, y, angle, 2.2, "deepskyblue"
+                    );
+                } else if (enemy.rank === "named") {
+                    for (let i = -1; i <= 1; i++) {
+                        createEnemyBullet(
+                            x,
+                            y,
+                            angle + i * Math.PI / 12,
+                            2.5,
+                            "hotpink"
+                        );
+                    }
+                } else if (enemy.rank === "boss") {
+                    if (enemy.pattern === 0) {
+                        for (let i = 0; i < 16; i++) {
+                            createEnemyBullet(
+                                x,
+                                y,
+                                i * Math.PI * 2 / 16,
+                                2.5,
+                                "red"
+                            );
+                        }
+
+                        enemy.pattern = 1;
+                    } else {
+                        for (let i = -3; i <= 3; i++) {
+                            createEnemyBullet(
+                                x,
+                                y,
+                                angle + i * Math.PI / 18,
+                                3,
+                                "orange"
+                            );
+                        }
+
+                        enemy.pattern = 0;
+                    }
+                }
+            }
+        }
+
+        function moveEnemyBullets() {
+            for (let i = enemyBullets.length - 1; i >= 0; i--) {
+                const bullet = enemyBullets[i];
+
+                bullet.x += bullet.speedX * deltaTime;
+                bullet.y += bullet.speedY * deltaTime;
+
+                if (
+                    bullet.x < -20 ||
+                    bullet.x > canvas.width + 20 ||
+                    bullet.y < -20 ||
+                    bullet.y > canvas.height + 20
+                ) {
+                    enemyBullets.splice(i, 1);
+                }
+            }
+        }
+
+        function drawEnemyBullets() {
+            for (const bullet of enemyBullets) {
+                ctx.beginPath();
+
+                ctx.arc(
+                    bullet.x,
+                    bullet.y,
+                    bullet.radius,
+                    0,
+                    Math.PI * 2
+                );
+
+                ctx.fillStyle = bullet.color;
+                ctx.fill();
+
+                ctx.strokeStyle = "white";
+                ctx.lineWidth = 1;
+                ctx.stroke();
+            }
+        }
+
+        function defeatBoss() {
+            enemyBullets.length = 0;
+
+            bomb++;
+            bombText.textContent = bomb;
+        }
+
+        function checkBulletEnemyCollision() {
+            for (let i = enemies.length - 1; i >= 0; i--) {
+                const enemy = enemies[i];
+
+                for (let j = bullets.length - 1; j >= 0; j--) {
+                    const bullet = bullets[j];
+
+                    if (
+                        bullet.x < enemy.x + enemy.width &&
+                        bullet.x + bullet.width > enemy.x &&
+                        bullet.y < enemy.y + enemy.height &&
+                        bullet.y + bullet.height > enemy.y
+                    ) {
+                        enemy.hp--;
+                        bullets.splice(j, 1);
+
+                        if (enemy.hp <= 0) {
+                            enemies.splice(i, 1);
+                            addScore(enemy.points);
+
+                            if (enemy.rank === "boss") {
+                                defeatBoss();
+                            }
+
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        function checkPlayerEnemyCollision() {
+            if (
+                isDashing ||
+                gameOver ||
+                Date.now() < invincibleTime
+            ) {
+                return;
+            }
+
+            const centerX = player.x + player.width / 2;
+            const centerY = player.y + player.height / 2;
+
+            for (let i = enemies.length - 1; i >= 0; i--) {
+                const enemy = enemies[i];
+
+                const closestX = Math.max(
+                    enemy.x,
+                    Math.min(centerX, enemy.x + enemy.width)
+                );
+
+                const closestY = Math.max(
+                    enemy.y,
+                    Math.min(centerY, enemy.y + enemy.height)
+                );
+
+                const dx = centerX - closestX;
+                const dy = centerY - closestY;
+
+                const distance = Math.sqrt(dx * dx + dy * dy);
+
+                if (distance <= player.hitboxRadius) {
+                    if (enemy.rank === "normal") {
+                        enemies.splice(i, 1);
+                    }
+
+                    damagePlayer();
+                    return;
+                }
+            }
+        }
+
+        function checkEnemyBulletCollision() {
+            if (
+                isDashing ||
+                gameOver ||
+                Date.now() < invincibleTime
+            ) {
+                return;
+            }
+
+            const centerX = player.x + player.width / 2;
+            const centerY = player.y + player.height / 2;
+
+            for (let i = enemyBullets.length - 1; i >= 0; i--) {
+                const bullet = enemyBullets[i];
+
+                const dx = centerX - bullet.x;
+                const dy = centerY - bullet.y;
+
+                const distance = Math.sqrt(dx * dx + dy * dy);
+
+                if (
+                    distance <= player.hitboxRadius + bullet.radius
+                ) {
+                    enemyBullets.splice(i, 1);
+                    damagePlayer();
+                    return;
+                }
+            }
+        }
+
+        function useBomb() {
+            if (bomb <= 0 || gameOver) return;
+
+            bomb--;
+            bombText.textContent = bomb;
+
+            enemyBullets.length = 0;
+
+            for (let i = enemies.length - 1; i >= 0; i--) {
+                const enemy = enemies[i];
+
+                if (enemy.rank === "boss") {
+                    enemy.hp -= enemy.maxHp * 0.3;
+
+                    if (enemy.hp <= 0) {
+                        enemies.splice(i, 1);
+                        addScore(enemy.points);
+                        defeatBoss();
+                    }
+                } else {
+                    addScore(enemy.points);
+                    enemies.splice(i, 1);
+                }
+            }
+
+            invincibleTime = Date.now() + 2000;
+            bombEffectTime = Date.now() + 500;
+        }
+
+        function drawBombEffect() {
+            if (Date.now() >= bombEffectTime) return;
+
+            const remaining = bombEffectTime - Date.now();
+
+            ctx.save();
+
+            ctx.globalAlpha = remaining / 500 * 0.35;
+            ctx.fillStyle = "white";
+
+            ctx.fillRect(
+                0,
+                0,
+                canvas.width,
+                canvas.height
+            );
+
+            ctx.globalAlpha = remaining / 500;
+            ctx.font = "bold 48px Arial";
+            ctx.textAlign = "center";
+
+            ctx.fillText(
+                "BOMB",
+                canvas.width / 2,
+                canvas.height / 2
+            );
+
+            ctx.restore();
+        }
+
+        function endGame() {
+            gameOver = true;
+            clearInterval(enemyInterval);
+        }
+
+        function endGameScreen() {
+            ctx.fillStyle = "rgba(0, 0, 0, 0.8)";
+
+            ctx.fillRect(
+                0,
+                0,
+                canvas.width,
+                canvas.height
+            );
+
+            ctx.fillStyle = "white";
+            ctx.textAlign = "center";
+            ctx.font = "bold 48px Arial";
+
+            ctx.fillText(
+                "GAME OVER",
+                canvas.width / 2,
+                canvas.height / 2 - 40
+            );
+
+            ctx.font = "24px Arial";
+
+            ctx.fillText(
+                "최종 점수: " + score,
+                canvas.width / 2,
+                canvas.height / 2 + 10
+            );
+
+            ctx.font = "18px Arial";
+
+            ctx.fillText(
+                "F5를 눌러 다시 시작",
+                canvas.width / 2,
+                canvas.height / 2 + 50
+            );
+        }
+
+        function gameLoop(currentTime) {
+            if (gameOver) return;
+
+            if (lastTime === 0) {
+                lastTime = currentTime;
+            }
+
+            deltaTime =
+                (currentTime - lastTime) / (1000 / 60);
+
+            if (deltaTime > 3) {
+                deltaTime = 3;
+            }
+
+            lastTime = currentTime;
+
+            ctx.clearRect(
+                0,
+                0,
+                canvas.width,
+                canvas.height
+            );
+
+            movePlayer();
+            autoShoot();
+            moveBullets();
+            moveEnemies();
+            enemyShoot();
+            moveEnemyBullets();
+
+            checkBulletEnemyCollision();
+            checkPlayerEnemyCollision();
+            checkEnemyBulletCollision();
+            checkBossSpawn();
+
+            drawPlayer();
+            drawBullets();
+            drawEnemies();
+            drawEnemyBullets();
+            drawBossHealth();
+            drawBombEffect();
+
+            if (gameOver) {
+                endGameScreen();
+                return;
+            }
+
+            requestAnimationFrame(gameLoop);
+        }
+
+        const enemyInterval = setInterval(createEnemy, 1300);
+
+        requestAnimationFrame(gameLoop);
+    </script>
+
+</body>
+</html>
