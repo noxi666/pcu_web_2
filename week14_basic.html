@@ -1,0 +1,775 @@
+
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<title>Phaser Mini Mario</title>
+<script src="https://cdn.jsdelivr.net/npm/phaser@3.90.0/dist/phaser.min.js"></script>
+
+<style>
+body {
+    text-align: center;
+    font-family: Arial;
+}
+canvas {
+    margin: auto;
+}
+</style>
+</head>
+
+<body>
+
+<h1>Phaser Mini Mario</h1>
+<p>조작: ← / → 이동, Space 점프, Shift 대쉬, R 초기화</p>
+
+<script>
+
+const config = {
+    type: Phaser.AUTO,
+    width: 700,
+    height: 400,
+    backgroundColor: "#87ceeb",
+
+    physics: {
+        default: "arcade",
+        arcade: {
+            gravity: { y: 900 },
+            debug: false
+        }
+    },
+
+    scene: {
+        create,
+        update
+    }
+};
+
+new Phaser.Game(config);
+
+// 전역 변수
+let scene;
+
+let player, platforms, enemies, coins, goal;
+let cursors, spaceKey, shiftKey;
+let infoText, lifeText, messageText;
+
+let score = 0;
+let life = 3;
+let gameOver = false;
+
+let jumpCount = 0;
+let dashReady = true;
+let isDashing = false;
+let dashTimer = 0;
+
+let round = 0;
+let enemySpeedMultiplier = 1;
+let clearCount = 0;
+
+
+// 발판 데이터
+const platformData = [
+    { x: 0, y: 360, w: 700, h: 40 },
+    { x: 140, y: 280, w: 120, h: 20 },
+    { x: 320, y: 230, w: 120, h: 20 },
+    { x: 500, y: 170, w: 120, h: 20 }
+];
+
+
+// 적 데이터
+const enemyData = [
+    { x: 400, y: 215, speed: 100, min: 325, max: 405 },
+    { x: 270, y: 345, speed: 130, min: 30, max: 665 }
+];
+
+
+// =============================
+// 게임 생성
+// =============================
+
+function create() {
+
+    // 현재 Scene 저장
+    scene = this;
+
+    score = 0;
+    life = 3;
+    gameOver = false;
+
+    jumpCount = 0;
+
+    dashReady = true;
+    isDashing = false;
+    dashTimer = 0;
+
+    round = 0;
+    clearCount = 0;
+    enemySpeedMultiplier = 1;
+
+
+    // 플레이어 텍스처
+    if (!this.textures.exists("player")) {
+
+        let g = this.add.graphics();
+
+        g.fillStyle(0xff0000);
+        g.fillRect(0, 0, 35, 20);
+
+        g.fillStyle(0xffffff);
+        g.fillRect(7, 7, 6, 6);
+        g.fillRect(22, 7, 6, 6);
+
+        g.fillStyle(0x0000ff);
+        g.fillRect(0, 20, 35, 20);
+
+        g.generateTexture("player", 35, 40);
+        g.destroy();
+    }
+
+
+    // 적 텍스처
+    if (!this.textures.exists("enemy")) {
+
+        let g = this.add.graphics();
+
+        g.fillStyle(0x800080);
+        g.fillRect(0, 0, 35, 30);
+
+        g.fillStyle(0xffffff);
+        g.fillRect(6, 8, 6, 6);
+        g.fillRect(22, 8, 6, 6);
+
+        g.generateTexture("enemy", 35, 30);
+        g.destroy();
+    }
+
+
+    // 코인 텍스처
+    if (!this.textures.exists("coin")) {
+
+        let g = this.add.graphics();
+
+        g.fillStyle(0xffff00);
+        g.fillCircle(10, 10, 10);
+
+        g.generateTexture("coin", 20, 20);
+        g.destroy();
+    }
+
+
+    // 발판 텍스처
+    if (!this.textures.exists("platform")) {
+
+        let g = this.add.graphics();
+
+        g.fillStyle(0xa0522d);
+        g.fillRect(0, 0, 1, 1);
+
+        g.generateTexture("platform", 1, 1);
+        g.destroy();
+    }
+
+
+    // 골인 지점 텍스처
+    if (!this.textures.exists("goal")) {
+
+        let g = this.add.graphics();
+
+        g.fillStyle(0x008000);
+        g.fillRect(0, 0, 15, 60);
+
+        g.fillStyle(0xff0000);
+        g.fillRect(15, 0, 30, 20);
+
+        g.generateTexture("goal", 45, 60);
+        g.destroy();
+    }
+
+
+    // 월드 경계
+    this.physics.world.setBounds(0, 0, 700, 400);
+
+
+    // =============================
+    // 발판 생성
+    // =============================
+
+    platforms = this.physics.add.staticGroup();
+
+    platformData.forEach(p => {
+
+        let obj = platforms.create(
+            p.x,
+            p.y,
+            "platform"
+        );
+
+        obj.setOrigin(0, 0);
+        obj.setDisplaySize(p.w, p.h);
+        obj.refreshBody();
+
+        obj.body.checkCollision.down = false;
+        obj.body.checkCollision.left = false;
+        obj.body.checkCollision.right = false;
+
+    });
+
+
+    // =============================
+    // 플레이어 생성
+    // =============================
+
+    player = this.physics.add.sprite(
+        50,
+        335,
+        "player"
+    );
+
+    player.setCollideWorldBounds(true);
+    player.setMaxVelocity(400, 600);
+    player.setData("invincible", false);
+
+    this.physics.add.collider(
+        player,
+        platforms,
+        landPlayer,
+        null,
+        this
+    );
+
+
+    // =============================
+    // 적 생성
+    // =============================
+
+    enemies = this.physics.add.group({
+        allowGravity: false,
+        immovable: true
+    });
+
+    enemyData.forEach(d => {
+
+        let e = enemies.create(
+            d.x,
+            d.y,
+            "enemy"
+        );
+
+        e.setImmovable(true);
+        e.body.setAllowGravity(false);
+
+        e.setData("min", d.min);
+        e.setData("max", d.max);
+        e.setData("hits", 0);
+        e.setData("baseSpeed", d.speed);
+        e.setData("stunned", false);
+
+        e.setVelocityX(d.speed);
+
+    });
+
+
+    this.physics.add.collider(
+        enemies,
+        platforms
+    );
+
+
+    // 플레이어와 적 충돌
+    this.physics.add.overlap(
+        player,
+        enemies,
+        hitEnemy,
+        null,
+        this
+    );
+
+
+    // =============================
+    // 코인 생성
+    // =============================
+
+    coins = this.physics.add.staticGroup();
+
+    [
+        { x: 180, y: 250 },
+        { x: 360, y: 210 },
+        { x: 540, y: 130 }
+    ].forEach(d => {
+
+        coins.create(
+            d.x,
+            d.y,
+            "coin"
+        );
+
+    });
+
+
+    this.physics.add.overlap(
+        player,
+        coins,
+        collectCoin,
+        null,
+        this
+    );
+
+
+    // =============================
+    // 골인 지점
+    // =============================
+
+    goal = this.physics.add.staticImage(
+        650,
+        330,
+        "goal"
+    );
+
+    this.physics.add.overlap(
+        player,
+        goal,
+        clearGame,
+        null,
+        this
+    );
+
+
+    // =============================
+    // 키보드 입력
+    // =============================
+
+    cursors = this.input.keyboard.createCursorKeys();
+
+    spaceKey = this.input.keyboard.addKey(
+        Phaser.Input.Keyboard.KeyCodes.SPACE
+    );
+
+    shiftKey = this.input.keyboard.addKey(
+        Phaser.Input.Keyboard.KeyCodes.SHIFT
+    );
+
+
+    // R 키 재시작
+    this.input.keyboard.on("keydown-R", () => {
+
+        this.scene.restart();
+
+    });
+
+
+    // =============================
+    // UI 생성
+    // =============================
+
+    infoText = this.add.text(
+        10,
+        8,
+        "",
+        {
+            fontSize: "18px",
+            color: "#000"
+        }
+    );
+
+    lifeText = this.add.text(
+        10,
+        40,
+        "",
+        {
+            fontSize: "22px",
+            color: "#ff0000"
+        }
+    );
+
+    messageText = this.add.text(
+        350,
+        190,
+        "",
+        {
+            fontSize: "28px",
+            color: "#ff0000",
+            fontStyle: "bold",
+            align: "center"
+        }
+    ).setOrigin(0.5);
+
+
+    updateInfo();
+
+}
+
+
+// =============================
+// 게임 업데이트
+// =============================
+
+function update(time, delta) {
+
+    if (gameOver) return;
+
+
+    // 플레이어 이동
+    if (cursors.left.isDown) {
+
+        player.setVelocityX(
+            isDashing ? -550 : -200
+        );
+
+    } else if (cursors.right.isDown) {
+
+        player.setVelocityX(
+            isDashing ? 550 : 200
+        );
+
+    } else if (!isDashing) {
+
+        player.setVelocityX(0);
+
+    }
+
+
+    // 점프
+    if (Phaser.Input.Keyboard.JustDown(spaceKey)) {
+
+        if (jumpCount < 2) {
+
+            player.setVelocityY(-450);
+
+            jumpCount++;
+
+        }
+
+    }
+
+
+    // 대쉬
+    if (
+        Phaser.Input.Keyboard.JustDown(shiftKey)
+        && dashReady
+    ) {
+
+        startDash.call(scene);
+
+    }
+
+
+    // 대쉬 시간
+    if (isDashing) {
+
+        dashTimer -= delta;
+
+        if (dashTimer <= 0) {
+
+            isDashing = false;
+
+            player.setData("invincible", false);
+            player.setAlpha(1);
+
+        }
+
+    }
+
+
+    // 적 이동
+    enemies.getChildren().forEach(e => {
+
+        if (!e.active) return;
+
+        if (e.getData("stunned")) return;
+
+        if (e.x <= e.getData("min")) {
+
+            e.setVelocityX(
+                Math.abs(e.body.velocity.x)
+            );
+
+        }
+
+        if (e.x + e.width >= e.getData("max")) {
+
+            e.setVelocityX(
+                -Math.abs(e.body.velocity.x)
+            );
+
+        }
+
+    });
+
+
+    // 낙사
+    if (player.y > 420) {
+
+        damagePlayer();
+
+    }
+
+}
+
+
+// =============================
+// 착지 처리
+// =============================
+
+function landPlayer(p, platform) {
+
+    if (
+        p.body.blocked.down ||
+        p.body.touching.down
+    ) {
+
+        jumpCount = 0;
+
+    }
+
+}
+
+
+// =============================
+// 대쉬
+// =============================
+
+function startDash() {
+
+    isDashing = true;
+    dashReady = false;
+
+    dashTimer = 250;
+
+    player.setData("invincible", true);
+    player.setAlpha(0.5);
+
+    let direction = 1;
+
+    if (cursors.left.isDown) {
+
+        direction = -1;
+
+    } else if (cursors.right.isDown) {
+
+        direction = 1;
+
+    } else if (player.flipX) {
+
+        direction = -1;
+
+    }
+
+    player.setVelocityX(direction * 550);
+
+
+    // 대쉬 재사용 대기시간
+    scene.time.delayedCall(900, () => {
+
+        dashReady = true;
+
+    });
+
+}
+
+
+// =============================
+// 코인 획득
+// =============================
+
+function collectCoin(p, c) {
+
+    if (gameOver) return;
+
+    c.destroy();
+
+    score++;
+
+    updateInfo();
+
+}
+
+
+// =============================
+// 적 충돌
+// =============================
+
+function hitEnemy(p, e) {
+
+    if (gameOver) return;
+
+    let falling = p.body.velocity.y > 0;
+
+    let onHead =
+        p.body.prev.y + p.body.height
+        <= e.body.prev.y + 12;
+
+
+    // 적 머리 밟기
+    if (falling && onHead) {
+
+        let hits = e.getData("hits") + 1;
+
+        e.setData("hits", hits);
+
+        p.setVelocityY(-350);
+
+        jumpCount = 1;
+
+
+        // 두 번 밟으면 적 제거
+        if (hits >= 2) {
+
+            e.destroy();
+
+            score += 2;
+
+        } else {
+
+            // 적 기절
+            e.setTint(0xffff00);
+
+            e.setVelocityX(0);
+
+            e.setData("stunned", true);
+
+
+            scene.time.delayedCall(600, () => {
+
+                if (e.active) {
+
+                    e.clearTint();
+
+                    e.setData("stunned", false);
+
+                    let speed =
+                        e.getData("baseSpeed")
+                        * enemySpeedMultiplier;
+
+                    e.setVelocityX(speed);
+
+                }
+
+            });
+
+        }
+
+    } else if (!player.getData("invincible")) {
+
+        damagePlayer();
+
+    }
+
+    updateInfo();
+
+}
+
+
+// =============================
+// 플레이어 피격
+// =============================
+
+function damagePlayer() {
+
+    if (gameOver) return;
+
+    if (player.getData("invincible")) return;
+
+
+    life--;
+
+    player.setPosition(50, 335);
+
+    player.setVelocity(0, 0);
+
+    player.setData("invincible", true);
+
+    player.setAlpha(0.5);
+
+    jumpCount = 0;
+
+
+    // 무적 시간
+    scene.time.delayedCall(1200, () => {
+
+        if (player && player.active && !gameOver) {
+
+            player.setData("invincible", false);
+
+            player.setAlpha(1);
+
+        }
+
+    });
+
+
+    updateInfo();
+
+
+    // 생명 0이면 게임 종료
+    if (life <= 0) {
+
+        endGame("게임 오버!");
+
+    }
+
+}
+
+
+// =============================
+// 게임 클리어
+// =============================
+
+function clearGame() {
+
+    if (gameOver) return;
+
+    clearCount++;
+
+    round++;
+
+    enemySpeedMultiplier += 0.25;
+
+    endGame(
+        "게임 클리어!\n다음 라운드 준비!"
+    );
+
+}
+
+
+// =============================
+// 정보 표시
+// =============================
+
+function updateInfo() {
+
+    infoText.setText(
+        "점수: " + score +
+        " | 라운드: " + round +
+        " | 적 강화: " +
+        Math.round(enemySpeedMultiplier * 100) + "%"
+    );
+
+    lifeText.setText(
+        "♥".repeat(life)
+    );
+
+}
+
+
+// =============================
+// 게임 종료
+// =============================
+
+function endGame(msg) {
+
+    if (gameOver) return;
+
+    gameOver = true;
+
+    scene.physics.pause();
+
+    messageText.setText(
+        msg + "\n계속하려면 R 키로 재시작"
+    );
+
+}
+
+</script>
+
+</body>
+</html>
